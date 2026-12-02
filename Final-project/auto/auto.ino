@@ -18,11 +18,11 @@ struct Motor {
 
 struct Step {
   bool forward;                  // true = forward, false = backward
-  int leftPwm;                   // ความเร็วล้อซ้าย
-  int rightPwm;                  // ความเร็วล้อขวา (ต่ำกว่าล้อซ้าย)
-  unsigned long maxMs;           // เวลาสูงสุดของก้าวนี้
-  unsigned int pauseMs;          // เวลาหยุดพักหลังจบก้าว
-  float stopDistanceCm;          // >0: หยุดเมื่อเจอวัตถุในระยะนี้
+  int leftPwm;                   // Left wheel speed
+  int rightPwm;                  // Right wheel speed (lower than left wheel)
+  unsigned long maxMs;           // Maximum duration for this step
+  unsigned int pauseMs;          // Pause duration after finishing the step
+  float stopDistanceCm;          // >0: Stop when an object is detected within this distance
 };
 
 struct PinPair {
@@ -33,12 +33,12 @@ struct PinPair {
 
 // ---------- 1. Hardware: Motors & Encoders ----------
 const byte MOTOR_COUNT = 2;
-const byte A = 0; // Left motor (พิน 5, 7, 8)
-const byte B = 1; // Right motor (พิน 6, 9, 10)
+const byte A = 0; // Left motor (pins 5, 7, 8)
+const byte B = 1; // Right motor (pins 6, 9, 10)
 
 Motor motors[MOTOR_COUNT] = {
-  { 5, 7,  8, 2, 0, 0 },   // motor A (Left - มอเตอร์ฝืด)
-  { 6, 9, 10, 3, 0, 0 }    // motor B (Right - ลดความเร็วให้ต่ำกว่าซ้าย)
+  { 5, 7,  8, 2, 0, 0 },   // motor A (Left - higher friction motor)
+  { 6, 9, 10, 3, 0, 0 }    // motor B (Right - speed reduced lower than left)
 };
 
 // ---------- 2. Hardware: Front & Side Ultrasonic Sensors ----------
@@ -46,7 +46,7 @@ Motor motors[MOTOR_COUNT] = {
 const byte FRONT_TRIG_PIN = 11;
 const byte FRONT_ECHO_PIN = 12;
 
-// Side Ultrasonic (ตัด A2 ออกเพื่อไม่ให้ไปกวน IR Sensor ที่พอร์ต A2!)
+// Side Ultrasonic (excludes A2 to avoid interfering with the IR Sensor on port A2!)
 const PinPair SIDE_CANDIDATES[] = {
   { A0, A1, "A0 & A1" },
   { 13, A0, "13 & A0" },
@@ -61,19 +61,19 @@ const byte IR_PIN    = A2;
 const int  BLACK_MIN = 0;
 const int  BLACK_MAX = 45;
 
-// ---------- 4. ตั้งค่าความเร็วมอเตอร์ (ล้อขวาต่ำกว่าล้อซ้าย) และระยะเซนเซอร์ ----------
-const int LEFT_FORWARD_PWM  = 130; // ความเร็วเดินหน้า ล้อซ้าย
-const int RIGHT_FORWARD_PWM = 68;  // ความเร็วเดินหน้า ล้อขวา (ต่ำกว่าซ้าย)
+// ---------- 4. Motor Speed Settings (Right Lower Than Left) & Sensor Thresholds ----------
+const int LEFT_FORWARD_PWM  = 130; // Forward speed, left wheel
+const int RIGHT_FORWARD_PWM = 68;  // Forward speed, right wheel (lower than left)
 
-const int LEFT_TURN_PWM     = 135; // ความเร็วเลี้ยว ล้อซ้าย
-const int RIGHT_TURN_PWM    = 72;  // ความเร็วเลี้ยว ล้อขวา (ต่ำกว่าซ้าย)
+const int LEFT_TURN_PWM     = 135; // Turn speed, left wheel
+const int RIGHT_TURN_PWM    = 72;  // Turn speed, right wheel (lower than left)
 
-const float FRONT_GAP_CM          = 8.0f;   // ระยะห่างกำแพงด้านหน้า 8 cm
-const float SIDE_GAP_CM           = 5.0f;   // ระยะห่างกำแพงด้านข้าง 5 cm
-const unsigned long FRONT_HOLD_MS = 3000UL; // เจอกำแพงหน้าครบ 3 วินาที -> เลี้ยวขวา
+const float FRONT_GAP_CM          = 8.0f;   // Front wall distance threshold: 8 cm
+const float SIDE_GAP_CM           = 5.0f;   // Side wall distance threshold: 5 cm
+const unsigned long FRONT_HOLD_MS = 3000UL; // Front wall detected for 3 seconds -> turn right
 
-const int   TURN_60_MS     = 320;  // เวลาหมุนเลี้ยวซ้าย 60 องศา (ms)
-const int   TURN_90_MS     = 460;  // เวลาหมุนเลี้ยวขวา 90 องศา (ms)
+const int   TURN_60_MS     = 320;  // Duration to turn left 60 degrees (ms)
+const int   TURN_90_MS     = 460;  // Duration to turn right 90 degrees (ms)
 const int   TURN_PAUSE_MS  = 250;
 
 const unsigned long MATCH_LIMIT_MS = 89000UL;
@@ -82,8 +82,8 @@ unsigned long matchStartMs = 0;
 // ---------- 5. Mission Steps ----------
 const Step MISSION[] = {
   // forward, leftPwm, rightPwm, maxMs, pauseMs, stopDistanceCm
-  { true,  LEFT_FORWARD_PWM, RIGHT_FORWARD_PWM, 15000, 250, FRONT_GAP_CM }, // เดินหน้า
-  { false, LEFT_FORWARD_PWM, RIGHT_FORWARD_PWM,   350, 250,         0.0f }  // ถอยตั้งลำ 350 ms
+  { true,  LEFT_FORWARD_PWM, RIGHT_FORWARD_PWM, 15000, 250, FRONT_GAP_CM }, // Move forward
+  { false, LEFT_FORWARD_PWM, RIGHT_FORWARD_PWM,   350, 250,         0.0f }  // Reverse to align for 350 ms
 };
 
 const long CONTROL_MS = 20;
@@ -150,7 +150,7 @@ void checkSafetyAndParking() {
       Serial.print(F("BLACK TAPE DETECTED ON A2! Value = "));
       Serial.println(irValue);
 
-      // เดินหน้าต่ออีก 0.5 วินาที (500 ms) เข้าโซนจอด
+      // Move forward for another 0.5 seconds (500 ms) into the parking zone
       setMotor(&motors[A], true, LEFT_FORWARD_PWM);
       setMotor(&motors[B], true, RIGHT_FORWARD_PWM);
       delay(500);
@@ -266,13 +266,13 @@ void runStep(const Step *s) {
     if ((long)(now - nextTime) < 0) continue;
     nextTime += CONTROL_MS;
 
-    // 1. เช็ก IR Sensor ที่พอร์ต A2 ตลอดเวลา
+    // 1. Continuously check the IR Sensor on port A2
     checkSafetyAndParking();
 
     unsigned long elapsed = now - startTime;
     if (elapsed >= s->maxMs) break;
 
-    // 2. เช็ก Ultrasonic หน้าและข้าง
+    // 2. Check front and side Ultrasonic sensors
     if (s->stopDistanceCm > 0.0f && (++usDivider >= 3)) {
       usDivider = 0;
       float frontCm = getFrontDistanceCm();
